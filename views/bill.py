@@ -943,6 +943,15 @@ class TableroFacturacion(tk.Frame):
         ("saldo", "Saldo", 100, "moneda"),
         ("regla_validacion", "Regla", 170),
     )
+    # EPS conserva Producto, Estado y Proforma sin confundirlos con Compañía.
+    EPS_COLUMNS = (
+        ("producto", "Producto", 150),
+        *SANITAS_COLUMNS[1:4],
+        ("estado", "Estado", 110),
+        SANITAS_COLUMNS[4],
+        ("documento", "Proforma", 170),
+        *SANITAS_COLUMNS[6:],
+    )
     CRECER_COLUMNS = (
         ("correlativo", "CORRELATIVO", 95),
         ("producto", "PRODUCTO", 160),
@@ -1269,6 +1278,7 @@ class TableroFacturacion(tk.Frame):
         columnas = (
             self.CRECER_COLUMNS
             if formato == "crecer"
+            else self.EPS_COLUMNS if formato == "eps"
             else self.SANITAS_COLUMNS
         )
         self._excel_formato_actual = formato
@@ -1387,7 +1397,7 @@ class TableroFacturacion(tk.Frame):
 
             try:
                 filas_excel = extraer_estado_cuenta_sanitas(path)
-                formato_excel = "sanitas"
+                formato_excel = filas_excel[0].get("_formato_excel", "sanitas") if filas_excel else "sanitas"
             except Exception as exc_sanitas:
                 errores.append(str(exc_sanitas))
 
@@ -1418,7 +1428,7 @@ class TableroFacturacion(tk.Frame):
 
         self._cambiar_formato_excel(formato_excel)
 
-        if formato_excel == "sanitas":
+        if formato_excel in ("sanitas", "eps"):
             for fila_excel in filas_excel:
                 importe_original = _to_decimal(
                     fila_excel.get("importe_original")
@@ -1432,6 +1442,8 @@ class TableroFacturacion(tk.Frame):
                 )
                 self._append_row({
                     "compania": fila_excel.get("compania", ""),
+                    "producto": fila_excel.get("producto", ""),
+                    "estado": fila_excel.get("estado", ""),
                     "ruc": fila_excel.get("ruc", ""),
                     "contratante": fila_excel.get("contratante", ""),
                     "contrato": fila_excel.get("contrato", ""),
@@ -1452,7 +1464,7 @@ class TableroFacturacion(tk.Frame):
                         fila_excel.get("inicio_vigencia", "")
                         or fila_excel.get("fecha_emision", "")
                     ),
-                    "tipo_doc": fila_excel.get("compania", ""),
+                    "tipo_doc": fila_excel.get("compania", "") or fila_excel.get("producto", ""),
                     "nro_documento": fila_excel.get("documento", ""),
                     "nro_documento_validacion": (
                         fila_excel.get("documento_validacion", "")
@@ -1679,6 +1691,8 @@ class TableroFacturacion(tk.Frame):
                 "cliente": "",
                 "regla_validacion": "Pendiente de validar",
             }
+        if self._excel_formato_actual == "eps":
+            fila.update(compania="", tipo_doc="", producto="", estado="")
         self._append_row(fila)
         self._actualizar_leyenda_conteos(0, 0, 0, 0)
         self._actualizar_totales()

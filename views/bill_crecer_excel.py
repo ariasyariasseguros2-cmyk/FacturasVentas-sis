@@ -213,6 +213,7 @@ def extraer_estado_cuenta_crecer(excel_path: str) -> List[Dict[str, Any]]:
         mejor_detectado: Dict[str, int] = {}
         resultado = []
         for worksheet in workbook.worksheets:
+            worksheet.reset_dimensions()
             header_row_number = None
             mapa = {}
             mejor_detectado_hoja: Dict[str, int] = {}
@@ -239,7 +240,8 @@ def extraer_estado_cuenta_crecer(excel_path: str) -> List[Dict[str, Any]]:
                     mejor_fila_hoja = row_number
                     mejor_puntaje_hoja = puntaje
 
-            if len(mejor_detectado_hoja) >= 4:
+            if (len(mejor_detectado_hoja) >= 4
+                    and {"POLIZA", "CONTRATANTE", "PRIMA TOTAL"}.issubset(mejor_detectado_hoja)):
                 header_row_number = mejor_fila_hoja
                 mapa = mejor_detectado_hoja
 

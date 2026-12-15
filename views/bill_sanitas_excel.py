@@ -31,6 +31,8 @@ _ESTADO_CUENTA_HEADERS = {
         "compania",
         "compania aseguradora",
     ),
+    "producto": ("producto",),
+    "estado": ("estado",),
     "ruc": ("ruc",),
     "contratante": ("contratante",),
     "contrato": ("contrato",),
@@ -38,7 +40,7 @@ _ESTADO_CUENTA_HEADERS = {
         "fecha emision",
         "fecha emisio",
     ),
-    "documento": ("documento",),
+    "documento": ("documento", "proforma"),
     "inicio_vigencia": (
         "inicio vigencia",
         "inicio vigenc",
@@ -203,7 +205,11 @@ def extraer_estado_cuenta_sanitas(
 
         for worksheet in workbook.worksheets:
 
+            # Algunos exportadores declaran A1:A1 aunque contienen cientos
+            # de filas y columnas. Leer las celdas reales del XML.
+            worksheet.reset_dimensions()
             header_row = None
+            formato_hoja = None
 
             column_map: Dict[str, int] = {}
 
@@ -213,7 +219,7 @@ def extraer_estado_cuenta_sanitas(
 
             for row_number, row in enumerate(
                 worksheet.iter_rows(
-                    max_row=30,
+                    max_row=60,
                     values_only=True
                 ),
                 start=1
@@ -237,7 +243,6 @@ def extraer_estado_cuenta_sanitas(
                             break
 
                 campos_base = {
-                    "compania",
                     "documento",
                     "comprobante",
                     "importe_original",
@@ -247,8 +252,16 @@ def extraer_estado_cuenta_sanitas(
                     "inicio_vigencia",
                 }
 
+                es_eps = (
+                    {"producto", "ruc", "contratante", "contrato", "documento"}
+                    .issubset(candidate)
+                    and normalized[candidate["documento"]] == "proforma"
+                    and "compania" not in candidate
+                )
+
                 if (
-                    campos_base.issubset(candidate)
+                    ("compania" in candidate or es_eps)
+                    and campos_base.issubset(candidate)
                     and any(
                         campo in candidate
                         for campo in campos_fecha
@@ -258,6 +271,7 @@ def extraer_estado_cuenta_sanitas(
 
                     header_row = row_number
                     column_map = candidate
+                    formato_hoja = "eps" if es_eps else "sanitas"
 
                     break
 
@@ -306,6 +320,13 @@ def extraer_estado_cuenta_sanitas(
                 ):
                     continue
 
+                # EPS: no importar resúmenes ni filas sin identificador.
+                if formato_hoja == "eps" and not any(
+                    str(values.get(field) or "").strip()
+                    for field in ("documento", "comprobante")
+                ):
+                    continue
+
                 # =================================================
                 # CREAR RESULTADO
                 # =================================================
@@ -314,6 +335,10 @@ def extraer_estado_cuenta_sanitas(
                     field: ""
                     for field in ESTADO_CUENTA_COLUMNS
                 }
+
+                result["_formato_excel"] = formato_hoja
+                result["producto"] = str(values.get("producto") or "").strip()
+                result["estado"] = str(values.get("estado") or "").strip()
 
                 # =================================================
                 # FECHAS
@@ -392,6 +417,8 @@ def extraer_estado_cuenta_sanitas(
                 rows.append(result)
 
         if rows:
+            if len({row["_formato_excel"] for row in rows}) > 1:
+                raise ValueError("El archivo mezcla formatos EPS y Sanitas. Separe las hojas en archivos distintos.")
             return rows
 
     finally:
@@ -405,12 +432,12 @@ def extraer_estado_cuenta_sanitas(
         "No se encontraron los encabezados del estado de cuenta: "
         + ", ".join(
             (
-                "Compañía",
+                "Compañía o Producto (EPS)",
                 "Ruc",
                 "Contratante",
                 "Contrato",
                 "Fecha Emisión",
-                "Documento",
+                "Documento o Proforma (EPS)",
                 "Inicio Vigencia",
                 "Fin Vigencia",
                 "Fecha Comprobante",
