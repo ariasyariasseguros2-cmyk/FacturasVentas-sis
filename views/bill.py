@@ -978,6 +978,7 @@ class TableroFacturacion(tk.Frame):
         self._rows: List[Dict[str, Any]] = []
         self._all_rows: List[Dict[str, Any]] = []
         self._rango_fechas = (None, None)
+        self._busqueda_job = None
         self._uid_counter = 0
         self._botones_accion: List[Tuple[tk.Button, str, str]] = []
         self._layout_job = None
@@ -1067,7 +1068,7 @@ class TableroFacturacion(tk.Frame):
         barra = tk.Frame(parent, bg="#f8fafc", highlightbackground="#e2e8f0", highlightthickness=1)
         barra.pack(fill="x")
         controles = tk.Frame(barra, bg="#f8fafc")
-        controles.pack(anchor="w", padx=8, pady=6)
+        controles.grid(row=0, column=0, sticky="w", padx=8, pady=6)
         self._tipo_fecha_var = tk.StringVar(value="Fecha de emisión")
         self._fecha_desde = tk.StringVar()
         self._fecha_hasta = tk.StringVar()
@@ -1082,12 +1083,80 @@ class TableroFacturacion(tk.Frame):
             entrada.bind("<Return>", lambda event: self._filtrar_fechas())
         self._mkbtn(controles, "Filtrar", "#2563eb", self._filtrar_fechas).pack(side="left", padx=(0, 5))
         self._mkbtn(controles, "Ver todos", "#64748b", self._quitar_filtro_fechas).pack(side="left")
+        self._barra_filtros = barra
+        self._controles_fechas = controles
+        barra.grid_columnconfigure(1, weight=1)
+        self._busqueda_var = tk.StringVar()
+        self._titulo_busqueda = tk.StringVar(value="Documento / Comprobante")
+        buscador = tk.Frame(barra, bg="#f8fafc")
+        self._controles_busqueda = buscador
+        buscador.grid(row=0, column=1, sticky="e", padx=8, pady=6)
+        tk.Label(buscador, textvariable=self._titulo_busqueda, bg="#f8fafc", fg="#334155",
+                 font=("Segoe UI", 9, "bold")).pack(side="left", padx=(0, 6))
+        self._entrada_busqueda = ttk.Entry(buscador, textvariable=self._busqueda_var,
+                                          width=22, font=("Segoe UI", 9))
+        self._entrada_busqueda.pack(side="left", ipady=3, padx=(0, 5))
+        self._mkbtn(buscador, "Limpiar", "#64748b", self._limpiar_busqueda).pack(side="left")
+        self._entrada_busqueda.bind("<Return>", self._buscar_ahora)
+        self._entrada_busqueda.bind("<Escape>", lambda event: self._limpiar_busqueda())
+        self._busqueda_var.trace_add("write", self._programar_busqueda)
+        barra.bind("<Configure>", self._acomodar_buscador)
         info = tk.Frame(barra, bg="#f8fafc")
-        info.pack(fill="x", padx=8, pady=(0, 5))
+        info.grid(row=2, column=0, columnspan=2, sticky="ew", padx=8, pady=(0, 5))
         tk.Label(info, text="Formato: DD/MM/AAAA", bg="#f8fafc", fg="#64748b",
                  font=("Segoe UI", 8)).pack(side="left")
         tk.Label(info, textvariable=self._conteo_filtro, bg="#f8fafc", fg="#334155",
                  font=("Segoe UI", 9, "bold")).pack(side="right")
+
+    def _acomodar_buscador(self, event):
+        # En pantallas estrechas, el buscador baja a otra fila sin cortarse.
+        ancho = self._controles_fechas.winfo_reqwidth() + self._controles_busqueda.winfo_reqwidth() + 36
+        compacto = event.width < ancho
+        destino = (1, 0, "w", 2) if compacto else (0, 1, "e", 1)
+        actual = self._controles_busqueda.grid_info()
+        if (actual.get("row"), actual.get("column"), actual.get("sticky"), actual.get("columnspan")) != destino:
+            self._controles_busqueda.grid(row=destino[0], column=destino[1], sticky=destino[2], columnspan=destino[3])
+
+    @staticmethod
+    def _normalizar_busqueda(valor):
+        # Permite buscar con o sin guiones, espacios y barras, sin alterar los datos.
+        return re.sub(r"[^A-Z0-9]", "", str(valor or "").upper())
+
+    def _coincide_busqueda(self, row, consulta):
+        campos = ("poliza", "nro_comprobante") if self._excel_formato_actual == "crecer" else ("documento", "comprobante")
+        return not consulta or any(consulta in self._normalizar_busqueda(row.get(campo)) for campo in campos)
+
+    def _cancelar_busqueda_pendiente(self):
+        if self._busqueda_job is not None:
+            self.after_cancel(self._busqueda_job)
+            self._busqueda_job = None
+
+    def _programar_busqueda(self, *_args):
+        self._cancelar_busqueda_pendiente()
+        self._busqueda_job = self.after(250, self._buscar_ahora)
+
+    def _buscar_ahora(self, _event=None):
+        self._cancelar_busqueda_pendiente()
+        self._cerrar_editor(commit=True)
+        self._refrescar_vista_fechas()
+        consulta = self._busqueda_var.get().strip()
+        if consulta and not self._rows:
+            mensaje = "No se encontraron documentos o comprobantes con esa búsqueda en el período seleccionado."
+        elif consulta:
+            mensaje = f"Búsqueda: {len(self._rows)} coincidencia(s)."
+        else:
+            mensaje = f"Mostrando {len(self._rows)} registros del período seleccionado."
+        self.lbl_estado.configure(text=mensaje, fg="#059669" if self._rows else "#b45309")
+        return "break"
+
+    def _limpiar_busqueda(self):
+        self._busqueda_var.set("")
+        self._buscar_ahora()
+        self._entrada_busqueda.focus_set()
+
+    def _finalizar_busqueda_pendiente(self):
+        if self._busqueda_job is not None:
+            self._buscar_ahora()
 
     @staticmethod
     def _interpretar_fecha(valor):
@@ -1119,6 +1188,8 @@ class TableroFacturacion(tk.Frame):
         self._rango_fechas = (None, None)
         self._fecha_desde.set("")
         self._fecha_hasta.set("")
+        self._busqueda_var.set("")
+        self._cancelar_busqueda_pendiente()
 
     def _filtrar_fechas(self):
         desde_texto, hasta_texto = self._fecha_desde.get().strip(), self._fecha_hasta.get().strip()
@@ -1142,18 +1213,28 @@ class TableroFacturacion(tk.Frame):
         self.lbl_estado.configure(text=f"Mostrando todos los registros: {len(self._rows)}.", fg="#64748b")
 
     def _refrescar_vista_fechas(self):
+        self._cancelar_busqueda_pendiente()
         desde, hasta = self._rango_fechas
         campo = "fecha_registro" if self._excel_formato_actual == "crecer" else "fecha_emision"
-        self._rows = []
-        iids = self.tree.get_children()
-        if iids:
-            self.tree.delete(*iids)
+        consulta = self._normalizar_busqueda(self._busqueda_var.get())
+        visibles = []
         for row in self._all_rows:
+            if not self._coincide_busqueda(row, consulta):
+                continue
             if desde is not None or hasta is not None:
                 fecha = self._interpretar_fecha(row.get(campo))
                 if fecha is None or (desde and fecha < desde) or (hasta and fecha > hasta):
                     continue
-            self._rows.append(row)
+            visibles.append(row)
+        if len(visibles) == len(self._rows) and all(a is b for a, b in zip(visibles, self._rows)):
+            self._refrescar_leyenda_desde_tags()
+            self._actualizar_totales()
+            return
+        self._rows = visibles
+        iids = self.tree.get_children()
+        if iids:
+            self.tree.delete(*iids)
+        for row in self._rows:
             self._uid_counter += 1
             tag = row.get("estado_color", "")
             self.tree.insert("", "end", iid=f"r{self._uid_counter}", values=self._valores_tabla(row), tags=(tag,) if tag else ())
@@ -1391,6 +1472,7 @@ class TableroFacturacion(tk.Frame):
         self._cerrar_editor(commit=False)
         self._reiniciar_filtro()
         self._tipo_fecha_var.set("Fecha de registro" if formato == "crecer" else "Fecha de emisión")
+        self._titulo_busqueda.set("Póliza / Comprobante" if formato == "crecer" else "Proforma / Comprobante" if formato == "eps" else "Documento / Comprobante")
 
         if hasattr(self, "tree"):
             for iid in list(self.tree.get_children()):
@@ -1632,6 +1714,7 @@ class TableroFacturacion(tk.Frame):
         )
 
     def _exportar_excel(self):
+        self._finalizar_busqueda_pendiente()
         if not self._rows:
             messagebox.showinfo(
                 "Exportar Excel",
@@ -1746,7 +1829,7 @@ class TableroFacturacion(tk.Frame):
 
     def _agregar_fila(self):
         # La fila nueva no tiene fecha: mostrar todo para permitir su edición.
-        filtro_activo = any(self._rango_fechas)
+        filtro_activo = any(self._rango_fechas) or bool(self._busqueda_var.get().strip())
         if filtro_activo:
             self._quitar_filtro_fechas()
         if self._excel_formato_actual == "crecer":
@@ -1810,7 +1893,7 @@ class TableroFacturacion(tk.Frame):
         self._refrescar_leyenda_desde_tags()
         self._actualizar_totales()
         if filtro_activo:
-            self.lbl_estado.configure(text="Filtro retirado para editar la nueva fila sin fecha.", fg="#64748b")
+            self.lbl_estado.configure(text="Filtros retirados para editar la nueva fila.", fg="#64748b")
 
     def _append_row(self, f: Dict[str, Any]):
         self._uid_counter += 1
@@ -1877,6 +1960,7 @@ class TableroFacturacion(tk.Frame):
         self.tree.insert("", "end", iid=uid, values=self._valores_tabla(data))
 
     def _eliminar_fila(self):
+        self._finalizar_busqueda_pendiente()
         sel = self.tree.selection()
         if not sel:
             return
@@ -1915,6 +1999,7 @@ class TableroFacturacion(tk.Frame):
         self.lbl_estado.configure(text="Tabla limpiada.", fg="#64748b")
 
     def _recalcular_comisiones_23(self):
+        self._finalizar_busqueda_pendiente()
         pct = Decimal("23.00")
         for iid, row in zip(self.tree.get_children(), self._rows):
             md = _to_decimal(row.get("monto_doc"))
@@ -1927,6 +2012,7 @@ class TableroFacturacion(tk.Frame):
         self.lbl_estado.configure(text=f"Comisiones recalculadas al 23% sobre Monto Doc. ({len(self._rows)} filas).", fg="#0f766e")
 
     def _validar_contra_bd(self):
+        self._finalizar_busqueda_pendiente()
         if not self._rows:
             messagebox.showinfo(
                 "Validar BD",
@@ -2150,7 +2236,9 @@ class TableroFacturacion(tk.Frame):
         elif col_id == "prima_total":
             row["monto_doc"] = row["prima_total"]
         self.tree.item(iid, values=self._valores_tabla(row))
-        if any(self._rango_fechas) and col_id in ("fecha_emision", "fecha_registro"):
+        if (any(self._rango_fechas) and col_id in ("fecha_emision", "fecha_registro")) or (
+            self._busqueda_var.get().strip() and col_id in ("documento", "comprobante", "poliza", "nro_comprobante")
+        ):
             self._refrescar_vista_fechas()
             return
         self._refrescar_leyenda_desde_tags()
