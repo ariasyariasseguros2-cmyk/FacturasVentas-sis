@@ -3,6 +3,7 @@ import re
 import traceback
 from typing import List, Dict, Any, Optional, Tuple
 from decimal import Decimal, ROUND_HALF_UP, InvalidOperation
+from datetime import date, datetime
 
 import tkinter as tk
 from tkinter import ttk, filedialog, messagebox
@@ -973,7 +974,10 @@ class TableroFacturacion(tk.Frame):
     def __init__(self, master, **kwargs):
         super().__init__(master, **kwargs)
         self._editor: Optional[Tuple[ttk.Entry, str, int, str]] = None
+        # _rows contiene la vista; _all_rows conserva todos los registros cargados.
         self._rows: List[Dict[str, Any]] = []
+        self._all_rows: List[Dict[str, Any]] = []
+        self._rango_fechas = (None, None)
         self._uid_counter = 0
         self._botones_accion: List[Tuple[tk.Button, str, str]] = []
         self._layout_job = None
@@ -994,6 +998,10 @@ class TableroFacturacion(tk.Frame):
         header = tk.Frame(inner, bg="#ffffff")
         header.pack(fill="x")
         self._crear_encabezado(header)
+
+        filtros = tk.Frame(inner, bg="#ffffff")
+        filtros.pack(fill="x", pady=(10, 0))
+        self._construir_filtro_fechas(filtros)
 
         tot_row = tk.Frame(inner, bg="#ffffff")
         tot_row.pack(fill="x", pady=(12, 10))
@@ -1055,6 +1063,103 @@ class TableroFacturacion(tk.Frame):
         parent.bind("<Configure>", self._programar_layout_responsivo)
         self.after_idle(self._aplicar_layout_responsivo)
 
+    def _construir_filtro_fechas(self, parent):
+        barra = tk.Frame(parent, bg="#f8fafc", highlightbackground="#e2e8f0", highlightthickness=1)
+        barra.pack(fill="x")
+        controles = tk.Frame(barra, bg="#f8fafc")
+        controles.pack(anchor="w", padx=8, pady=6)
+        self._tipo_fecha_var = tk.StringVar(value="Fecha de emisión")
+        self._fecha_desde = tk.StringVar()
+        self._fecha_hasta = tk.StringVar()
+        self._conteo_filtro = tk.StringVar(value="0 de 0 registros")
+        tk.Label(controles, textvariable=self._tipo_fecha_var, bg="#f8fafc",
+                 fg="#334155", font=("Segoe UI", 9, "bold")).pack(side="left", padx=(0, 10))
+        for titulo, variable in (("Desde", self._fecha_desde), ("Hasta", self._fecha_hasta)):
+            tk.Label(controles, text=titulo, bg="#f8fafc", fg="#475569",
+                     font=("Segoe UI", 9)).pack(side="left", padx=(0, 4))
+            entrada = ttk.Entry(controles, textvariable=variable, width=12, font=("Segoe UI", 9))
+            entrada.pack(side="left", padx=(0, 9), ipady=3)
+            entrada.bind("<Return>", lambda event: self._filtrar_fechas())
+        self._mkbtn(controles, "Filtrar", "#2563eb", self._filtrar_fechas).pack(side="left", padx=(0, 5))
+        self._mkbtn(controles, "Ver todos", "#64748b", self._quitar_filtro_fechas).pack(side="left")
+        info = tk.Frame(barra, bg="#f8fafc")
+        info.pack(fill="x", padx=8, pady=(0, 5))
+        tk.Label(info, text="Formato: DD/MM/AAAA", bg="#f8fafc", fg="#64748b",
+                 font=("Segoe UI", 8)).pack(side="left")
+        tk.Label(info, textvariable=self._conteo_filtro, bg="#f8fafc", fg="#334155",
+                 font=("Segoe UI", 9, "bold")).pack(side="right")
+
+    @staticmethod
+    def _interpretar_fecha(valor):
+        if isinstance(valor, datetime):
+            return valor.date()
+        if isinstance(valor, date):
+            return valor
+        texto = str(valor or "").strip()
+        for formato in ("%d/%m/%Y", "%d-%m-%Y", "%d.%m.%Y", "%Y-%m-%d", "%Y/%m/%d", "%d/%m/%y"):
+            try:
+                return datetime.strptime(texto, formato).date()
+            except ValueError:
+                pass
+        # Algunas hojas incluyen hora junto a una fecha ISO o DD/MM/AAAA.
+        if " " in texto or "T" in texto:
+            try:
+                return datetime.fromisoformat(texto).date()
+            except ValueError:
+                try:
+                    return datetime.strptime(texto.split()[0], "%d/%m/%Y").date()
+                except (ValueError, IndexError):
+                    pass
+        return None
+
+    def _actualizar_conteo_filtro(self):
+        self._conteo_filtro.set(f"{len(self._rows):,} de {len(self._all_rows):,} registros".replace(",", "."))
+
+    def _reiniciar_filtro(self):
+        self._rango_fechas = (None, None)
+        self._fecha_desde.set("")
+        self._fecha_hasta.set("")
+
+    def _filtrar_fechas(self):
+        desde_texto, hasta_texto = self._fecha_desde.get().strip(), self._fecha_hasta.get().strip()
+        desde = self._interpretar_fecha(desde_texto)
+        hasta = self._interpretar_fecha(hasta_texto)
+        if (desde_texto and desde is None) or (hasta_texto and hasta is None):
+            messagebox.showwarning("Fechas inválidas", "Ingrese fechas válidas en formato DD/MM/AAAA.", parent=self)
+            return
+        if desde and hasta and desde > hasta:
+            messagebox.showwarning("Rango inválido", "La fecha Desde no puede ser posterior a Hasta.", parent=self)
+            return
+        self._cerrar_editor(commit=True)
+        self._rango_fechas = (desde, hasta)
+        self._refrescar_vista_fechas()
+        self.lbl_estado.configure(text=f"Filtro aplicado: {len(self._rows)} de {len(self._all_rows)} registros.", fg="#059669" if self._rows else "#b45309")
+
+    def _quitar_filtro_fechas(self):
+        self._cerrar_editor(commit=True)
+        self._reiniciar_filtro()
+        self._refrescar_vista_fechas()
+        self.lbl_estado.configure(text=f"Mostrando todos los registros: {len(self._rows)}.", fg="#64748b")
+
+    def _refrescar_vista_fechas(self):
+        desde, hasta = self._rango_fechas
+        campo = "fecha_registro" if self._excel_formato_actual == "crecer" else "fecha_emision"
+        self._rows = []
+        iids = self.tree.get_children()
+        if iids:
+            self.tree.delete(*iids)
+        for row in self._all_rows:
+            if desde is not None or hasta is not None:
+                fecha = self._interpretar_fecha(row.get(campo))
+                if fecha is None or (desde and fecha < desde) or (hasta and fecha > hasta):
+                    continue
+            self._rows.append(row)
+            self._uid_counter += 1
+            tag = row.get("estado_color", "")
+            self.tree.insert("", "end", iid=f"r{self._uid_counter}", values=self._valores_tabla(row), tags=(tag,) if tag else ())
+        self._refrescar_leyenda_desde_tags()
+        self._actualizar_totales()
+
     def _mkbtn(self, parent, text, color, cmd):
         return tk.Button(parent, text=text, bg=color, fg="#ffffff",
                          font=("Segoe UI", 9, "bold"), relief="flat", bd=0,
@@ -1071,8 +1176,8 @@ class TableroFacturacion(tk.Frame):
 
     def _aplicar_layout_responsivo(self):
         self._layout_job = None
-        ancho = max(self.winfo_width(), self.winfo_reqwidth())
-        alto = max(self.winfo_height(), self.winfo_reqheight())
+        ancho = self.winfo_width()
+        alto = self.winfo_height()
         if ancho <= 1 or alto <= 1:
             return
 
@@ -1118,7 +1223,7 @@ class TableroFacturacion(tk.Frame):
         if not hasattr(self, "tree"):
             return
 
-        filas = max(10, min(18, int((alto - 310) / 28)))
+        filas = max(5, min(18, int((alto - 365) / 28)))
         if filas != self._tree_height_actual:
             self.tree.configure(height=filas)
             self._tree_height_actual = filas
@@ -1283,11 +1388,15 @@ class TableroFacturacion(tk.Frame):
         )
         self._excel_formato_actual = formato
         self.COLUMNS = columnas
+        self._cerrar_editor(commit=False)
+        self._reiniciar_filtro()
+        self._tipo_fecha_var.set("Fecha de registro" if formato == "crecer" else "Fecha de emisión")
 
         if hasattr(self, "tree"):
             for iid in list(self.tree.get_children()):
                 self.tree.delete(iid)
             self._rows.clear()
+            self._all_rows.clear()
             self._aplicar_columnas_treeview()
             self._actualizar_leyenda_conteos(0, 0, 0, 0)
             self._actualizar_totales()
@@ -1636,6 +1745,10 @@ class TableroFacturacion(tk.Frame):
         )
 
     def _agregar_fila(self):
+        # La fila nueva no tiene fecha: mostrar todo para permitir su edición.
+        filtro_activo = any(self._rango_fechas)
+        if filtro_activo:
+            self._quitar_filtro_fechas()
         if self._excel_formato_actual == "crecer":
             fila = {
                 "usuario": "",
@@ -1694,8 +1807,10 @@ class TableroFacturacion(tk.Frame):
         if self._excel_formato_actual == "eps":
             fila.update(compania="", tipo_doc="", producto="", estado="")
         self._append_row(fila)
-        self._actualizar_leyenda_conteos(0, 0, 0, 0)
+        self._refrescar_leyenda_desde_tags()
         self._actualizar_totales()
+        if filtro_activo:
+            self.lbl_estado.configure(text="Filtro retirado para editar la nueva fila sin fecha.", fg="#64748b")
 
     def _append_row(self, f: Dict[str, Any]):
         self._uid_counter += 1
@@ -1757,6 +1872,7 @@ class TableroFacturacion(tk.Frame):
         data["monto_doc"] = _round2(_to_decimal(data.get("monto_doc")))
         data["monto_comision"] = _round2(_to_decimal(data.get("monto_comision")))
         data["porcentaje_comision"] = _round2(_to_decimal(data.get("porcentaje_comision")))
+        self._all_rows.append(data)
         self._rows.append(data)
         self.tree.insert("", "end", iid=uid, values=self._valores_tabla(data))
 
@@ -1779,32 +1895,34 @@ class TableroFacturacion(tk.Frame):
                 pass
         for idx in sorted(idxs, reverse=True):
             if 0 <= idx < len(self._rows):
-                del self._rows[idx]
-        self._actualizar_leyenda_conteos(0, 0, 0)
+                row = self._rows.pop(idx)
+                self._all_rows = [r for r in self._all_rows if r is not row]
+        self._refrescar_leyenda_desde_tags()
         self._actualizar_totales()
 
     def _limpiar(self):
-        if not self._rows:
+        if not self._all_rows:
             return
-        if not messagebox.askyesno("Limpiar", "¿Borrar todos los registros de la tabla?", parent=self):
+        if not messagebox.askyesno("Limpiar", "¿Borrar todos los registros cargados, incluidos los ocultos por el filtro?", parent=self):
             return
         for iid in list(self.tree.get_children()):
             self.tree.delete(iid)
         self._rows.clear()
-        self._actualizar_leyenda_conteos(0, 0, 0)
+        self._all_rows.clear()
+        self._reiniciar_filtro()
+        self._actualizar_leyenda_conteos(0, 0, 0, 0)
         self._actualizar_totales()
         self.lbl_estado.configure(text="Tabla limpiada.", fg="#64748b")
 
     def _recalcular_comisiones_23(self):
         pct = Decimal("23.00")
-        for i, row in enumerate(self._rows):
+        for iid, row in zip(self.tree.get_children(), self._rows):
             md = _to_decimal(row.get("monto_doc"))
             if md > 0:
                 row["porcentaje_comision"] = pct
                 row["monto_comision"] = _round2(md * pct / Decimal("100"))
-                iid = self.tree.get_children()[i]
                 self.tree.item(iid, values=self._valores_tabla(row))
-        self._actualizar_leyenda_conteos(0, 0, 0)
+        self._refrescar_leyenda_desde_tags()
         self._actualizar_totales()
         self.lbl_estado.configure(text=f"Comisiones recalculadas al 23% sobre Monto Doc. ({len(self._rows)} filas).", fg="#0f766e")
 
@@ -1842,6 +1960,8 @@ class TableroFacturacion(tk.Frame):
                 break
 
             tag = str(res.get("estado_color") or "").strip().lower()
+            if tag not in ("verde", "amarillo", "rojo", "morado"):
+                tag = "rojo"
             self._rows[i]["estado_color"] = tag
             self._rows[i]["detalle_validacion"] = str(
                 res.get("detalle") or ""
@@ -2030,6 +2150,9 @@ class TableroFacturacion(tk.Frame):
         elif col_id == "prima_total":
             row["monto_doc"] = row["prima_total"]
         self.tree.item(iid, values=self._valores_tabla(row))
+        if any(self._rango_fechas) and col_id in ("fecha_emision", "fecha_registro"):
+            self._refrescar_vista_fechas()
+            return
         self._refrescar_leyenda_desde_tags()
         self._actualizar_totales()
 
@@ -2051,6 +2174,7 @@ class TableroFacturacion(tk.Frame):
         return tuple(values)
 
     def _actualizar_totales(self):
+        self._actualizar_conteo_filtro()
         monto_doc_total = Decimal("0")
         comision_total = Decimal("0")
         for r in self._rows:
