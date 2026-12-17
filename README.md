@@ -41,3 +41,17 @@ Si ambos informan estados diferentes, muestra ambos. Si ninguno informa el estad
 busca el documento en toda la tabla principal y señala ese origen como referencia.
 Sin información muestra Sin dato, nunca Pendiente por defecto. El origen se exporta
 junto al estado y la coincidencia sigue siendo exclusivamente por documento.
+
+## Liquidación Protecta Security
+
+Cargar PDF reconoce el formato textual DETALLE DE LOTE DE COMISIONES. Documento
+se identifica por Nro. Factura (también se muestra como Comprobante); Póliza es
+un campo independiente, pues puede repetirse. Importe Original conserva la Prima
+del PDF, no una base sin IGV. La fecha de filtro es Fecha Emisión. El estado del
+lote se muestra literalmente y no acredita el pago de la prima por el cliente.
+Se omiten subtotales mensuales, se conservan notas de crédito negativas y tasas
+originales. El recálculo fijo al 23% se deshabilita en este formato. Los totales
+se suman del detalle; se avisa si difieren de la cabecera. El lector de conciliación
+admite este PDF y usa la factura como identificador (el Excel a comparar debe usar
+ese mismo identificador). Las consultas BD existentes no se cambiaron ni se
+verificaron con producción.

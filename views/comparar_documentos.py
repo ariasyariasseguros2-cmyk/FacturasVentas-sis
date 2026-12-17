@@ -159,6 +159,9 @@ def leer_pdf(path):
     import pdfplumber
     registros = []
     with pdfplumber.open(path) as pdf:
+        from views.bill_protecta_pdf import es_protecta, extraer_protecta
+        if es_protecta(pdf):
+            return [Documento(r['documento'], f'Protecta · Página {r["_pagina"]} · {r["fecha_emision"]}', r['comprobante'], r['estado_pago'], r['importe_original']) for r in extraer_protecta(pdf)]
         for page in pdf.pages:
             words = page.extract_words(x_tolerance=3, y_tolerance=2)
             # El formato de liquidación Sanitas/Crecer usa encabezados repetidos.
@@ -357,7 +360,7 @@ class VentanaComparacion(tk.Toplevel):
         marco = ttk.Frame(self, padding=14)
         marco.pack(fill='both', expand=True)
         ttk.Label(marco, text='Conciliación por documento', font=('Segoe UI', 17, 'bold')).pack(anchor='w')
-        ttk.Label(marco, text='Compara por documento. Importes, fecha BD y pago son informativos. Los importes corresponden a cada fuente (Excel o tabla); un PDF directo no contiene el campo Importe Original. El pago puede provenir de la tabla principal.', wraplength=900).pack(anchor='w', pady=(2, 10))
+        ttk.Label(marco, text='Compara por documento. Importes, fecha BD y pago son informativos. Los importes corresponden a cada fuente (Excel o tabla); En Protecta, Documento = Nro. Factura e Importe Original = Prima; otros PDF directos no contienen Importe Original. El pago puede provenir de la tabla principal.', wraplength=900).pack(anchor='w', pady=(2, 10))
         fuentes = ttk.LabelFrame(marco, text='1. Fuentes de comparación', padding=8)
         fuentes.pack(fill='x')
         for titulo, var, acciones in [

@@ -74,6 +74,9 @@ def extraer_tablas_sanitas(pdf_path: str) -> List[Dict[str, Any]]:
 
     filas: List[Dict[str, Any]] = []
     with pdfplumber.open(pdf_path) as pdf:
+        from views.bill_protecta_pdf import es_protecta, extraer_protecta
+        if es_protecta(pdf):
+            return extraer_protecta(pdf)
         for page_idx, page in enumerate(pdf.pages):
             page_filas: List[Dict[str, Any]] = []
             extraido = False
@@ -969,6 +972,22 @@ class TableroFacturacion(tk.Frame):
         ("usuario", "USUARIO", 220),
         ("regla_validacion", "Regla", 170),
     )
+    PROTECTA_COLUMNS = (
+        ("compania", "Compañía", 150),
+        ("ramo", "Ramo", 75),
+        ("contrato", "Póliza", 120),
+        ("contratante", "Contratante", 240),
+        ("fecha_emision", "Fecha Emisión", 105),
+        ("documento", "Documento", 135),
+        ("comprobante", "Comprobante", 135),
+        ("estado_lote", "Estado lote PDF", 110),
+        ("importe_original", "Importe Original", 125, "moneda"),
+        ("porcentaje_comision", "% Comisión", 100, "porcentaje"),
+        ("monto_comision", "Comisión", 110, "moneda"),
+        ("igv_protecta", "IGV", 100, "moneda"),
+        ("total_protecta", "Total", 110, "moneda"),
+        ("regla_validacion", "Regla", 170),
+    )
     COLUMNS = SANITAS_COLUMNS
 
     def __init__(self, master, **kwargs):
@@ -1036,7 +1055,7 @@ class TableroFacturacion(tk.Frame):
         ).pack(anchor="w")
         self._lbl_subtitulo = tk.Label(
             title_box,
-            text="Extraiga datos desde el PDF de Sanitas. Los valores se pueden editar.",
+            text="Importe liquidaciones PDF de Sanitas, Crecer o Protecta.",
             bg="#ffffff",
             fg="#64748b",
             font=("Segoe UI", 10),
@@ -1365,6 +1384,7 @@ class TableroFacturacion(tk.Frame):
             ("Total a cobrar", "total_cobrar", "#16a34a", "#f0fdf4"),
         ]
         self._total_vars: Dict[str, tk.StringVar] = {}
+        self._total_labels = {}
         for i, (label, key, color, bgcard) in enumerate(cards):
             card = tk.Frame(parent, bg="#e2e8f0")
             card.grid(row=0, column=i, padx=(0 if i == 0 else 6, 0), sticky="nsew")
@@ -1373,8 +1393,8 @@ class TableroFacturacion(tk.Frame):
             inner.pack(fill="both", expand=True, padx=1, pady=1)
             pad = tk.Frame(inner, bg=bgcard)
             pad.pack(fill="both", expand=True, padx=12, pady=10)
-            tk.Label(pad, text=label, bg=bgcard, fg="#475569",
-                     font=("Segoe UI", 9)).pack(anchor="w")
+            self._total_labels[key] = tk.Label(pad, text=label, bg=bgcard, fg="#475569", font=("Segoe UI", 9))
+            self._total_labels[key].pack(anchor="w")
             sv = tk.StringVar(value=f"{MONEDA} 0.00")
             self._total_vars[key] = sv
             tk.Label(pad, textvariable=sv, bg=bgcard, fg=color,
@@ -1511,14 +1531,17 @@ class TableroFacturacion(tk.Frame):
         columnas = (
             self.CRECER_COLUMNS
             if formato == "crecer"
+            else self.PROTECTA_COLUMNS if formato == "protecta"
             else self.EPS_COLUMNS if formato == "eps"
             else self.SANITAS_COLUMNS
         )
         self._excel_formato_actual = formato
         self.COLUMNS = columnas
+        self._lbl_subtitulo.configure(text="Protecta: Documento = Nro. Factura; importe original = Prima. Estado del lote no equivale a pago de prima." if formato == "protecta" else "Importe liquidaciones PDF de Sanitas, Crecer o Protecta.")
+        self._total_labels["monto_doc_total"].configure(text="Total Prima (PDF)" if formato == "protecta" else "Total Monto Doc. s/imp.")
         self._cerrar_editor(commit=False)
         self._reiniciar_filtro()
-        opciones_fecha = ("Fecha de registro", "Fecha de pago") if formato == "crecer" else (
+        opciones_fecha = ("Fecha de registro", "Fecha de pago") if formato == "crecer" else ("Fecha de emisión",) if formato == "protecta" else (
             "Fecha de emisión", "Inicio de vigencia", "Fecha comprobante", "Fecha de pago")
         self._selector_fecha.configure(values=opciones_fecha)
         self._tipo_fecha_var.set(opciones_fecha[0])
@@ -1585,7 +1608,7 @@ class TableroFacturacion(tk.Frame):
     def _cargar_pdf(self):
         path = filedialog.askopenfilename(
             parent=self,
-            title="Seleccionar PDF con detalle de Sanitas",
+            title="Seleccionar liquidación PDF (Sanitas / Crecer / Protecta)",
             filetypes=[("Archivos PDF", "*.pdf"), ("Todos los archivos", "*.*")],
         )
         if not path:
@@ -1606,17 +1629,21 @@ class TableroFacturacion(tk.Frame):
             self._actualizar_totales()
             return
 
-        self._cambiar_formato_excel("sanitas")
-        self._selector_fecha.configure(values=("Inicio de vigencia",))
-        self._tipo_fecha_var.set("Inicio de vigencia")
+        protecta = filas[0].get("_formato_pdf") == "protecta"
+        self._cambiar_formato_excel("protecta" if protecta else "sanitas")
+        if not protecta:
+            self._selector_fecha.configure(values=("Inicio de vigencia",))
+            self._tipo_fecha_var.set("Inicio de vigencia")
         for f in filas:
             self._append_row(f)
 
         self._actualizar_leyenda_conteos(0, 0, 0, 0)
         self._actualizar_totales()
         self.lbl_estado.configure(
-            text=f"Importado: {len(filas)} filas desde {os.path.basename(path)}  |  Total registros: {len(self._rows)}",
+            text=f"Importado: {len(filas)} filas desde {os.path.basename(path)}  |  Total registros: {len(self._rows)}" + (" | Protecta: Documento = Nro. Factura; Prima original; totales de detalle." if protecta else ""),
             fg="#059669")
+        if protecta and filas[0].get("_aviso_totales"):
+            messagebox.showwarning("Diferencia de totales del PDF", "Se conservaron los importes originales de cada fila.\n\n" + filas[0]["_aviso_totales"], parent=self)
 
     def _cargar_excel(self):
         path = filedialog.askopenfilename(
@@ -1791,7 +1818,7 @@ class TableroFacturacion(tk.Frame):
             title="Guardar reporte Excel",
             defaultextension=".xlsx",
             filetypes=[("Archivo Excel", "*.xlsx"), ("Todos los archivos", "*.*")],
-            initialfile="reporte_facturacion.xlsx",
+            initialfile="reporte_liquidacion_protecta.xlsx" if self._excel_formato_actual == "protecta" else "reporte_facturacion.xlsx",
         )
         if not path:
             return
@@ -1799,7 +1826,7 @@ class TableroFacturacion(tk.Frame):
         headers = [item[1] for item in self.COLUMNS]
         workbook = Workbook()
         worksheet = workbook.active
-        worksheet.title = "Facturación"
+        worksheet.title = "Liquidación" if self._excel_formato_actual == "protecta" else "Facturación"
         worksheet.append(headers)
 
         for cell in worksheet[1]:
@@ -1809,7 +1836,7 @@ class TableroFacturacion(tk.Frame):
         columnas_monetarias = {
             item[0]
             for item in self.COLUMNS
-            if len(item) > 3 and item[3] == "moneda"
+            if len(item) > 3 and item[3] in ("moneda", "porcentaje")
         }
 
         for row in self._rows:
@@ -1939,6 +1966,8 @@ class TableroFacturacion(tk.Frame):
                 "cliente": "",
                 "regla_validacion": "Pendiente de validar",
             }
+        if self._excel_formato_actual == "protecta":
+            fila.update(compania="PROTECTA SECURITY", tipo_doc="PROTECTA SECURITY", inicio_vigencia="", porcentaje_comision=Decimal("0"), igv_protecta=Decimal("0"), total_protecta=Decimal("0"))
         if self._excel_formato_actual == "eps":
             fila.update(compania="", tipo_doc="", producto="", estado="")
         self._append_row(fila)
@@ -2052,6 +2081,9 @@ class TableroFacturacion(tk.Frame):
 
     def _recalcular_comisiones_23(self):
         self._finalizar_busqueda_pendiente()
+        if self._excel_formato_actual == "protecta":
+            messagebox.showinfo("Comisiones Protecta", "Se conservan las tasas e importes del PDF (incluidas notas de crédito). No corresponde aplicar 23% a todas las filas.", parent=self)
+            return
         pct = Decimal("23.00")
         for iid, row in zip(self.tree.get_children(), self._rows):
             md = _to_decimal(row.get("monto_doc"))
@@ -2252,7 +2284,11 @@ class TableroFacturacion(tk.Frame):
             row[col_id] = _round2(_to_decimal(valor_nuevo))
         else:
             row[col_id] = valor_nuevo
-        if col_id == "documento":
+        if self._excel_formato_actual == "protecta" and col_id in ("documento", "comprobante"):
+            row.update(documento=valor_nuevo, nro_documento=valor_nuevo, comprobante=valor_nuevo, doc_legal=valor_nuevo)
+        elif self._excel_formato_actual == "protecta" and col_id == "contrato":
+            row.update(poliza=valor_nuevo, documento_validacion=valor_nuevo, nro_documento_validacion=valor_nuevo)
+        elif col_id == "documento":
             row["nro_documento"] = row["documento"]
             row["documento_validacion"] = row["documento"]
             row["nro_documento_validacion"] = row["documento"]
@@ -2325,6 +2361,9 @@ class TableroFacturacion(tk.Frame):
         base_igv = comision_total
         igv_total = _round2(base_igv * IGV_PORCENTAJE)
         total_cobrar = _round2(base_igv + igv_total)
+        if self._excel_formato_actual == "protecta":
+            igv_total = _round2(sum((_to_decimal(r.get("igv_protecta")) for r in self._rows), Decimal("0")))
+            total_cobrar = _round2(sum((_to_decimal(r.get("total_protecta")) for r in self._rows), Decimal("0")))
         self._total_vars["monto_doc_total"].set(f"{MONEDA} {self._fmt_money(monto_doc_total)}")
         self._total_vars["comision_total"].set(f"{MONEDA} {self._fmt_money(comision_total)}")
         self._total_vars["base_igv"].set(f"{MONEDA} {self._fmt_money(base_igv)}")
