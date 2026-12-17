@@ -926,6 +926,194 @@ def parsear_fila_por_patrones(celdas) -> Optional[Dict[str, Any]]:
 #   COMPONENTE TKINTER
 # ============================================================
 
+# Campos de fecha con mascara y calendario nativo (sin dependencias externas).
+def _fecha_con_barras(digitos):
+    return '/'.join(digitos[i:j] for i, j in ((0, 2), (2, 4), (4, 8)) if digitos[i:j]) + ('/' if len(digitos) in (2, 4) else '')
+
+
+class _EntradaFecha(ttk.Entry):
+    def __init__(self, master, variable, **kwargs):
+        super().__init__(master, textvariable=variable, **kwargs)
+        self.variable = variable
+        self.bind('<KeyPress>', self._tecla)
+        self.bind('<<Paste>>', self._pegar)
+        self.bind('<FocusOut>', self._normalizar)
+
+    def _normalizar(self, _event=None):
+        texto = self.get()
+        try:
+            valor = datetime.strptime(texto, '%d/%m/%Y').date()
+        except ValueError:
+            return
+        self.variable.set(valor.strftime('%d/%m/%Y'))
+
+    def _posiciones(self):
+        texto = self.get()
+        inicio = self.index('sel.first') if self.selection_present() else self.index('insert')
+        fin = self.index('sel.last') if self.selection_present() else inicio
+        return (''.join(c for c in texto if c in '0123456789'),
+                sum(c in '0123456789' for c in texto[:inicio]),
+                sum(c in '0123456789' for c in texto[:fin]))
+
+    def _escribir(self, digitos, cursor):
+        texto = _fecha_con_barras(digitos)
+        self.variable.set(texto)
+        posicion = 0
+        n = 0
+        while posicion < len(texto) and (n < cursor or texto[posicion] == '/'):
+            n += texto[posicion] != '/'
+            posicion += 1
+        self.selection_clear()
+        self.icursor(posicion)
+
+    def _tecla(self, event):
+        if event.state & 0x4 or event.state & 0x8:  # atajos Ctrl/Alt
+            return
+        tecla, char = event.keysym, event.char
+        if tecla in ('BackSpace', 'Delete'):
+            digitos, a, b = self._posiciones()
+            if a == b:
+                if tecla == 'BackSpace':
+                    a = max(0, a - 1)
+                else:
+                    b = min(len(digitos), b + 1)
+            self._escribir(digitos[:a] + digitos[b:], a)
+            return 'break'
+        if char and char in '0123456789':
+            digitos, a, b = self._posiciones()
+            nuevo = digitos[:a] + char + digitos[b:]
+            if len(nuevo) <= 8:
+                self._escribir(nuevo, a + 1)
+            return 'break'
+        if char and char.isprintable():
+            return 'break'  # las barras se generan solas
+
+    def _pegar(self, _event=None):
+        try:
+            texto = self.clipboard_get().strip()
+        except tk.TclError:
+            return 'break'
+        for formato in ('%d/%m/%Y', '%d-%m-%Y', '%Y-%m-%d'):
+            try:
+                fecha = datetime.strptime(texto, formato)
+                self._escribir(fecha.strftime('%d%m%Y'), 8)
+                return 'break'
+            except ValueError:
+                pass
+        if re.fullmatch(r'[0-9]{1,8}', texto):
+            digitos, a, b = self._posiciones()
+            nuevo = digitos[:a] + texto + digitos[b:]
+            if len(nuevo) <= 8:
+                self._escribir(nuevo, a + len(texto))
+        return 'break'
+
+
+def _icono_calendario(master):
+    img = tk.PhotoImage(master=master, width=16, height=16)
+    img.put('#475569', to=(1, 3, 15, 15))
+    img.put('#ffffff', to=(2, 7, 14, 14))
+    for x in (4, 10):
+        img.put('#475569', to=(x, 1, x + 2, 5))
+    for y in (8, 11):
+        for x in (4, 7, 10):
+            img.put('#64748b', to=(x, y, x + 2, y + 2))
+    return img
+
+
+def _abrir_calendario_fecha(entrada, variable):
+    import calendar
+    meses = ('Enero', 'Febrero', 'Marzo', 'Abril', 'Mayo', 'Junio', 'Julio', 'Agosto', 'Septiembre', 'Octubre', 'Noviembre', 'Diciembre')
+    hoy = date.today()
+    try:
+        seleccionada = datetime.strptime(variable.get(), '%d/%m/%Y').date()
+    except ValueError:
+        seleccionada = None
+    inicial = seleccionada or hoy
+    ventana = tk.Toplevel(entrada)
+    ventana.withdraw()
+    ventana.title('Seleccionar fecha')
+    ventana.transient(entrada.winfo_toplevel())
+    ventana.resizable(False, False)
+    marco = ttk.Frame(ventana, padding=10)
+    marco.pack(fill='both', expand=True)
+    cab = ttk.Frame(marco)
+    cab.pack(fill='x', pady=(0, 8))
+    mes = tk.StringVar(value=meses[inicial.month - 1])
+    anio = tk.StringVar(value=str(inicial.year))
+    dias = ttk.Frame(marco)
+    def cerrar():
+        ventana.destroy()
+        if entrada.winfo_exists():
+            entrada.focus_set()
+    def elegir(fecha):
+        variable.set(f'{fecha.day:02d}/{fecha.month:02d}/{fecha.year:04d}')
+        cerrar()
+    def periodo():
+        try:
+            y = int(anio.get())
+            if 1 <= y <= 9999:
+                return y, meses.index(mes.get()) + 1
+        except ValueError:
+            pass
+        return None
+    def dibujar(_event=None):
+        p = periodo()
+        if not p:
+            return
+        y, m = p
+        for widget in dias.winfo_children():
+            widget.destroy()
+        for col, nombre in enumerate(('Lu', 'Ma', 'Mi', 'Ju', 'Vi', 'Sa', 'Do')):
+            ttk.Label(dias, text=nombre, anchor='center').grid(row=0, column=col, sticky='ew', pady=(0, 4))
+        for fila, semana in enumerate(calendar.Calendar().monthdayscalendar(y, m), 1):
+            for col, dia in enumerate(semana):
+                if not dia:
+                    continue
+                fecha = date(y, m, dia)
+                destacado = fecha == seleccionada or fecha == hoy
+                tk.Button(dias, text=str(dia), width=3, relief='flat', cursor='hand2',
+                          bg='#2563eb' if fecha == seleccionada else '#dbeafe' if destacado else '#ffffff',
+                          fg='#ffffff' if fecha == seleccionada else '#1e293b',
+                          activebackground='#bfdbfe', command=lambda f=fecha: elegir(f)).grid(row=fila, column=col, padx=1, pady=1)
+    def mover(delta):
+        p = periodo() or (inicial.year, inicial.month)
+        y, m = p
+        indice = (y - 1) * 12 + m - 1 + delta
+        if 0 <= indice < 9999 * 12:
+            y, m = divmod(indice, 12)
+            anio.set(str(y + 1))
+            mes.set(meses[m])
+            dibujar()
+    ttk.Button(cab, text='‹', width=3, command=lambda: mover(-1)).pack(side='left')
+    combo = ttk.Combobox(cab, textvariable=mes, values=meses, state='readonly', width=12)
+    combo.pack(side='left', padx=4)
+    combo.bind('<<ComboboxSelected>>', dibujar)
+    spin = ttk.Spinbox(cab, from_=1, to=9999, textvariable=anio, width=5, command=dibujar)
+    spin.pack(side='left', padx=(0, 4))
+    spin.bind('<Return>', dibujar)
+    spin.bind('<FocusOut>', dibujar)
+    ttk.Button(cab, text='›', width=3, command=lambda: mover(1)).pack(side='left')
+    dias.pack(fill='x')
+    pie = ttk.Frame(marco)
+    pie.pack(fill='x', pady=(8, 0))
+    ttk.Button(pie, text='Hoy', command=lambda: elegir(hoy)).pack(side='left')
+    ttk.Button(pie, text='Cancelar', command=cerrar).pack(side='right')
+    ventana.protocol('WM_DELETE_WINDOW', cerrar)
+    ventana.bind('<Escape>', lambda _e: cerrar())
+    dibujar()
+    ventana.update_idletasks()
+    x = max(0, min(entrada.winfo_rootx(), ventana.winfo_screenwidth() - ventana.winfo_reqwidth() - 10))
+    y = entrada.winfo_rooty() + entrada.winfo_height() + 3
+    if y + ventana.winfo_reqheight() > ventana.winfo_screenheight() - 35:
+        y = max(0, entrada.winfo_rooty() - ventana.winfo_reqheight() - 5)
+    ventana.geometry(f'+{x}+{y}')
+    ventana.deiconify()
+    ventana.wait_visibility()
+    ventana.grab_set()
+    combo.focus_set()
+    return ventana
+
+
 class TableroFacturacion(tk.Frame):
     SANITAS_COLUMNS = (
         ("compania", "Compañía", 150),
@@ -1121,12 +1309,15 @@ class TableroFacturacion(tk.Frame):
             width=19, font=("Segoe UI", 9))
         self._selector_fecha.pack(side="left", padx=(0, 8))
         self._selector_fecha.bind("<<ComboboxSelected>>", self._cambiar_tipo_fecha)
+        self._imagen_calendario = _icono_calendario(controles)
         for titulo, variable in (("Desde", self._fecha_desde), ("Hasta", self._fecha_hasta)):
             tk.Label(controles, text=titulo, bg="#f8fafc", fg="#475569",
                      font=("Segoe UI", 9)).pack(side="left", padx=(0, 4))
-            entrada = ttk.Entry(controles, textvariable=variable, width=12, font=("Segoe UI", 9))
-            entrada.pack(side="left", padx=(0, 9), ipady=3)
+            entrada = _EntradaFecha(controles, variable, width=12, font=("Segoe UI", 9))
+            entrada.pack(side="left", padx=(0, 2), ipady=3)
             entrada.bind("<Return>", lambda event: self._filtrar_fechas())
+            ttk.Button(controles, image=self._imagen_calendario, takefocus=True,
+                       command=lambda e=entrada, v=variable: _abrir_calendario_fecha(e, v)).pack(side="left", padx=(0, 9))
         self._mkbtn(controles, "Filtrar", "#2563eb", self._filtrar_fechas).pack(side="left", padx=(0, 5))
         self._mkbtn(controles, "Ver todos", "#64748b", self._quitar_filtro_fechas).pack(side="left")
         self._barra_filtros = barra
@@ -1239,8 +1430,8 @@ class TableroFacturacion(tk.Frame):
 
     def _filtrar_fechas(self):
         desde_texto, hasta_texto = self._fecha_desde.get().strip(), self._fecha_hasta.get().strip()
-        desde = self._interpretar_fecha(desde_texto)
-        hasta = self._interpretar_fecha(hasta_texto)
+        desde = self._interpretar_fecha(desde_texto) if re.fullmatch(r"[0-9]{2}/[0-9]{2}/[0-9]{4}", desde_texto) else None
+        hasta = self._interpretar_fecha(hasta_texto) if re.fullmatch(r"[0-9]{2}/[0-9]{2}/[0-9]{4}", hasta_texto) else None
         if (desde_texto and desde is None) or (hasta_texto and hasta is None):
             messagebox.showwarning("Fechas inválidas", "Ingrese fechas válidas en formato DD/MM/AAAA.", parent=self)
             return
