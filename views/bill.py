@@ -1061,8 +1061,31 @@ class TableroFacturacion(tk.Frame):
             btn = self._mkbtn(self._header_btns, texto, color, cmd)
             self._botones_accion.append((btn, texto, texto_corto))
 
+        self._panel_comparar = tk.Frame(parent, bg="#f0fdfa", highlightbackground="#99f6e4", highlightthickness=1)
+        self._panel_comparar.grid(row=1, column=1, sticky="ne", padx=(10, 0), pady=(10, 0))
+        tk.Label(self._panel_comparar, text="Conciliación de documentos", bg="#f0fdfa",
+                 fg="#115e59", font=("Segoe UI", 10, "bold")).pack(padx=12, pady=(7, 2))
+        self._mkbtn(self._panel_comparar, "Comparar PDF / Excel", "#0f766e", self._abrir_comparacion).pack(fill="x", padx=10, pady=(2, 4))
+        tk.Label(self._panel_comparar, text="Verificar si el documento existe", bg="#f0fdfa",
+                 fg="#475569", font=("Segoe UI", 8)).pack(padx=10, pady=(0, 7))
+
         parent.bind("<Configure>", self._programar_layout_responsivo)
         self.after_idle(self._aplicar_layout_responsivo)
+
+    def _abrir_comparacion(self):
+        from views.comparar_documentos import Documento, clave_documento, VentanaComparacion
+        self._finalizar_busqueda_pendiente()
+        self._cerrar_editor(commit=True)
+        def documentos(filas):
+            if self._excel_formato_actual == "crecer":
+                # Este formato no tiene Documento; no confundir Póliza con Documento.
+                return []
+            return [Documento(str(r.get("documento", "")), f"Tabla, fila {i}",
+                              str(r.get("comprobante") or r.get("doc_legal") or ""),
+                              str(r.get("estado_pago") or ""),
+                              r.get("importe_original"))
+                    for i, r in enumerate(filas, 1) if clave_documento(r.get("documento"))]
+        VentanaComparacion(self, documentos(self._rows), documentos(self._all_rows))
 
     def _construir_filtro_fechas(self, parent):
         barra = tk.Frame(parent, bg="#f8fafc", highlightbackground="#e2e8f0", highlightthickness=1)
@@ -1073,8 +1096,12 @@ class TableroFacturacion(tk.Frame):
         self._fecha_desde = tk.StringVar()
         self._fecha_hasta = tk.StringVar()
         self._conteo_filtro = tk.StringVar(value="0 de 0 registros")
-        tk.Label(controles, textvariable=self._tipo_fecha_var, bg="#f8fafc",
-                 fg="#334155", font=("Segoe UI", 9, "bold")).pack(side="left", padx=(0, 10))
+        self._selector_fecha = ttk.Combobox(
+            controles, textvariable=self._tipo_fecha_var, state="readonly",
+            values=("Fecha de emisión", "Inicio de vigencia", "Fecha comprobante", "Fecha de pago"),
+            width=19, font=("Segoe UI", 9))
+        self._selector_fecha.pack(side="left", padx=(0, 8))
+        self._selector_fecha.bind("<<ComboboxSelected>>", self._cambiar_tipo_fecha)
         for titulo, variable in (("Desde", self._fecha_desde), ("Hasta", self._fecha_hasta)):
             tk.Label(controles, text=titulo, bg="#f8fafc", fg="#475569",
                      font=("Segoe UI", 9)).pack(side="left", padx=(0, 4))
@@ -1212,10 +1239,26 @@ class TableroFacturacion(tk.Frame):
         self._refrescar_vista_fechas()
         self.lbl_estado.configure(text=f"Mostrando todos los registros: {len(self._rows)}.", fg="#64748b")
 
+    def _campo_fecha_filtro(self):
+        return {
+            "Fecha de emisión": "fecha_emision",
+            "Inicio de vigencia": "inicio_vigencia",
+            "Fecha inicio (PDF)": "inicio_vigencia",
+            "Fecha comprobante": "fecha_comprobante",
+            "Fecha de pago": "fecha_pago",
+            "Fecha de registro": "fecha_registro",
+        }.get(self._tipo_fecha_var.get(), "fecha_emision")
+
+    def _cambiar_tipo_fecha(self, _event=None):
+        # Conserva el rango y actualiza la vista, sin alterar fechas ni registros.
+        self._cerrar_editor(commit=True)
+        self._refrescar_vista_fechas()
+        self.lbl_estado.configure(text=f"Filtro: {self._tipo_fecha_var.get()} | {len(self._rows)} registros.", fg="#64748b")
+
     def _refrescar_vista_fechas(self):
         self._cancelar_busqueda_pendiente()
         desde, hasta = self._rango_fechas
-        campo = "fecha_registro" if self._excel_formato_actual == "crecer" else "fecha_emision"
+        campo = self._campo_fecha_filtro()
         consulta = self._normalizar_busqueda(self._busqueda_var.get())
         visibles = []
         for row in self._all_rows:
@@ -1275,9 +1318,13 @@ class TableroFacturacion(tk.Frame):
 
         self._header_btns.grid_forget()
         if apilado:
-            self._header_btns.grid(row=1, column=0, columnspan=2, sticky="w", pady=(10, 0))
+            self._header_btns.grid(row=1, column=0, sticky="w", pady=(10, 0))
         else:
             self._header_btns.grid(row=0, column=1, sticky="e")
+        if ancho < 760:
+            self._panel_comparar.grid(row=2, column=0, columnspan=2, sticky="w", padx=0, pady=(6, 0))
+        else:
+            self._panel_comparar.grid(row=1, column=1, columnspan=1, sticky="ne", padx=(10, 0), pady=(10, 0))
 
         wraplength = max(320, ancho - 120)
         self._lbl_subtitulo.configure(wraplength=wraplength)
@@ -1471,7 +1518,10 @@ class TableroFacturacion(tk.Frame):
         self.COLUMNS = columnas
         self._cerrar_editor(commit=False)
         self._reiniciar_filtro()
-        self._tipo_fecha_var.set("Fecha de registro" if formato == "crecer" else "Fecha de emisión")
+        opciones_fecha = ("Fecha de registro", "Fecha de pago") if formato == "crecer" else (
+            "Fecha de emisión", "Inicio de vigencia", "Fecha comprobante", "Fecha de pago")
+        self._selector_fecha.configure(values=opciones_fecha)
+        self._tipo_fecha_var.set(opciones_fecha[0])
         self._titulo_busqueda.set("Póliza / Comprobante" if formato == "crecer" else "Proforma / Comprobante" if formato == "eps" else "Documento / Comprobante")
 
         if hasattr(self, "tree"):
@@ -1557,6 +1607,8 @@ class TableroFacturacion(tk.Frame):
             return
 
         self._cambiar_formato_excel("sanitas")
+        self._selector_fecha.configure(values=("Inicio de vigencia",))
+        self._tipo_fecha_var.set("Inicio de vigencia")
         for f in filas:
             self._append_row(f)
 
@@ -2236,7 +2288,7 @@ class TableroFacturacion(tk.Frame):
         elif col_id == "prima_total":
             row["monto_doc"] = row["prima_total"]
         self.tree.item(iid, values=self._valores_tabla(row))
-        if (any(self._rango_fechas) and col_id in ("fecha_emision", "fecha_registro")) or (
+        if (any(self._rango_fechas) and col_id == self._campo_fecha_filtro()) or (
             self._busqueda_var.get().strip() and col_id in ("documento", "comprobante", "poliza", "nro_comprobante")
         ):
             self._refrescar_vista_fechas()
