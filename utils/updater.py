@@ -20,18 +20,13 @@ from typing import Optional, Dict, Any, Callable
 
 APP_NAME = "FacturasVentas-SIS"
 
-# ------------------------------------------------------------
-# IMPORTANTE:
-#
-# Para probar:
-#   EXE actual = 1.0.0
-#   servidor   = 1.0.1
-#
-# Cuando compiles la nueva versión:
-#   APP_VERSION = "1.0.1"
-# ------------------------------------------------------------
-
-APP_VERSION = "1.0.1"
+# Versión incluida en el código fuente y en el EXE por main.spec.
+# Nunca se toma la versión instalada del servidor ni de un registro de Windows.
+with open(
+    os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "version.json"),
+    encoding="utf-8-sig",
+) as _version_file:
+    APP_VERSION = str(json.load(_version_file)["version"]).strip()
 
 VERSION_URL = (
     "https://www.aasnet.tech/updates/version.json"
@@ -291,12 +286,22 @@ def _procesar_version_remota(
     remoto: Dict[str, Any]
 ) -> Dict[str, Any]:
 
+    if not isinstance(remoto, dict):
+        raise ValueError("El manifiesto remoto debe ser un objeto JSON.")
+
     version_remota = str(
         remoto.get(
             "version",
             ""
         )
     ).strip()
+
+    if version_remota.lower().startswith("v"):
+        version_remota = version_remota[1:]
+    if len(version_remota.split(".")) != 3 or not all(
+        parte.isascii() and parte.isdigit() for parte in version_remota.split(".")
+    ):
+        raise ValueError("La versión remota no tiene el formato X.Y.Z.")
 
     strategy = str(
         remoto.get(
@@ -305,12 +310,7 @@ def _procesar_version_remota(
         )
     ).strip()
 
-    force_update = bool(
-        remoto.get(
-            "force_update",
-            False
-        )
-    )
+    force_update = remoto.get("force_update", False) is True
 
     download_url = remoto.get(
         "download_url"
@@ -927,10 +927,14 @@ def consultar_version_remota(
         )
 
         if cache_remoto is not None:
-
-            return _procesar_version_remota(
-                cache_remoto
-            )
+            try:
+                cache_resultado = _procesar_version_remota(cache_remoto)
+                # Una actualización en caché puede haber sido retirada del servidor.
+                # Confirmarla en línea antes de ofrecerla.
+                if not cache_resultado["hay_actualizacion"]:
+                    return cache_resultado
+            except (ValueError, TypeError, KeyError):
+                pass
 
     resultado = _http_get(
         VERSION_URL,
@@ -981,18 +985,9 @@ def consultar_version_remota(
             texto
         )
 
-        if isinstance(
-            remoto,
-            dict
-        ):
-
-            _guardar_cache_version(
-                remoto
-            )
-
-        return _procesar_version_remota(
-            remoto
-        )
+        procesado = _procesar_version_remota(remoto)
+        _guardar_cache_version(remoto)
+        return procesado
 
     except Exception as e:
 

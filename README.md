@@ -16,7 +16,34 @@ Instala NSIS y ejecuta:
 makensis installer.nsi
 ```
 
-El instalador se genera como `dist_release\FacturasVentas-SIS-Setup.exe` y registra la aplicacion instalada como `main.exe`.
+El instalador se genera como `installer_release\FacturasVentas-SIS-Setup-1.0.2.exe`.
+
+## Versión y arranque del login
+
+- La versión local se lee de `version.json`, incluido dentro del EXE por `main.spec`.
+  No se lee de la web para determinar la versión instalada. En el ZIP actual, la versión es 1.0.2,
+  igual que en `installer.nsi`.
+- Si ejecuta `python main.py`, el programa no busca actualizaciones ni muestra avisos de instalación.
+- En el EXE se comprueba en segundo plano y se reutiliza durante cinco minutos la confirmación
+  de que no hay una versión superior. Si hay una actualización en caché se vuelve a confirmar.
+  Los campos del login están disponibles desde el arranque. Si se pulsa Iniciar sesión demasiado
+  pronto, la autenticación espera a que termine la comprobación de la conexión y la versión.
+- Si el servidor ofrece una nueva versión, se respeta `force_update`: con false se puede posponer.
+  Cuando no hay versión superior o el servidor de versiones no responde, se permite el acceso
+  si la base de datos está disponible. No se elimina la autenticación.
+
+### Generar y distribuir la versión
+1. Defina la misma versión en `version.json` y en `installer.nsi`.
+2. Ejecute `python -m unittest discover -s tests -v` para comprobar la coherencia.
+3. Compile desde este proyecto con el comando PyInstaller de arriba. Genere el instalador con NSIS
+   (cree antes la carpeta `installer_release` si no existe). Cierre la aplicación instalada y
+   ejecute el instalador una vez para reemplazar el EXE antiguo.
+4. Si va a publicar una versión nueva para otros usuarios, primero suba el ZIP que contiene el
+   nuevo `main.exe` a la URL del parche. Calcule el SHA256 real y el tamaño del ZIP y actualice el
+   manifiesto remoto después; no publique simplemente el manifiesto de este código fuente.
+   Para distribuir cambios sobre un EXE que ya tiene 1.0.2, use un número superior en la próxima
+   publicación. No cambie la versión local a una que no haya sido compilada.
+
 ## Comparar documentos
 
 En Facturas Sa/Cre/Proc, pulse **Comparar PDF / Excel** en el panel superior derecho.

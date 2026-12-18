@@ -1,5 +1,4 @@
 import os
-import sys
 import threading
 import tkinter as tk
 from tkinter import ttk, messagebox
@@ -9,6 +8,7 @@ from controllers.auth_controller import AuthController
 
 from utils.updater import (
     APP_VERSION,
+    es_exe,
     consultar_version_remota,
     descargar_archivo,
     aplicar_parche_y_cerrar,
@@ -57,6 +57,9 @@ class LoginWindow(tk.Tk):
         self._conectando_bd = False
         self._conexion_verificada = False
         self._conexion_disponible = False
+        self._login_pendiente = False
+        self._autenticando = False
+        self._actualizacion_obligatoria = False
 
         # ====================================================
         # DATOS ACTUALIZACIÓN
@@ -75,7 +78,7 @@ class LoginWindow(tk.Tk):
         self.var_password = tk.StringVar()
 
         self.var_estado = tk.StringVar(
-            value="VERIFICANDO ACTUALIZACIONES..."
+            value="Ingrese usuario y contraseña."
         )
 
         self.var_version = tk.StringVar(
@@ -93,10 +96,8 @@ class LoginWindow(tk.Tk):
         # VERIFICAR ACTUALIZACIÓN
         # ====================================================
 
-        self.after(
-            300,
-            self._iniciar_validaciones_inicio,
-        )
+        self.after(0, self._iniciar_validaciones_inicio)
+        self.entry_usuario.focus_set()
 
     # ========================================================
     # CENTRAR
@@ -273,10 +274,11 @@ class LoginWindow(tk.Tk):
         )
 
         # ====================================================
-        # DESACTIVAR
+        # Los campos se muestran habilitados desde el inicio.
+        # Las comprobaciones se ejecutan en segundo plano.
         # ====================================================
 
-        self._habilitar_login(False)
+        self._habilitar_login(True)
 
     # ========================================================
     # HABILITAR LOGIN
@@ -411,11 +413,12 @@ class LoginWindow(tk.Tk):
         if self._cerrando:
             return
 
-        self.var_estado.set(
-            "VERIFICANDO ACTUALIZACIONES..."
-        )
-
-        self._iniciar_verificacion_actualizacion()
+        # En desarrollo no se actualiza un EXE que no se está ejecutando.
+        # Tampoco se consulta el servidor ni se muestra un aviso.
+        if es_exe():
+            self._iniciar_verificacion_actualizacion()
+        else:
+            self._actualizacion_verificada = True
         self._verificar_conexion_bd()
 
     # ========================================================
@@ -426,10 +429,6 @@ class LoginWindow(tk.Tk):
 
         if self._cerrando:
             return
-
-        self.var_estado.set(
-            "VERIFICANDO ACTUALIZACIONES..."
-        )
 
         threading.Thread(
             target=self._hilo_verificar_actualizacion,
@@ -449,7 +448,7 @@ class LoginWindow(tk.Tk):
             )
 
             resultado = consultar_version_remota(
-                timeout=5,
+                timeout=3,
                 usar_cache=True,
             )
 
@@ -484,6 +483,7 @@ class LoginWindow(tk.Tk):
 
                 return
 
+            self._actualizacion_obligatoria = resultado.get("force_update") is True
             self.version_remota = resultado.get(
                 "version_remota"
             )
@@ -537,164 +537,87 @@ class LoginWindow(tk.Tk):
     # ========================================================
 
     def _actualizacion_completa(self):
-
         if self._cerrando:
             return
-
         self._actualizacion_verificada = True
-
+        self._actualizacion_obligatoria = False
         if self._conexion_disponible:
             self._marcar_sistema_listo()
-            return
+        elif self._conexion_verificada:
+            self.var_estado.set("Sin conexión. Pulse Iniciar sesión para reintentar.")
+            self._login_pendiente = False
+            self._habilitar_login(True)
+        elif self._login_pendiente:
+            self.var_estado.set("Verificando conexión...")
+        else:
+            self.var_estado.set("Ingrese usuario y contraseña.")
+            self._habilitar_login(True)
 
-        if not self._conexion_verificada:
-            self.var_estado.set(
-                "Actualización verificada. Verificando conexión..."
-            )
-
-    # ========================================================
-    # ERROR ACTUALIZACIÓN
-    # ========================================================
-
-    def _actualizacion_error(
-        self,
-        mensaje,
-    ):
-
+    def _actualizacion_error(self, mensaje):
         if self._cerrando:
             return
-
-        print(
-            f"[LOGIN] Error actualización: {mensaje}"
-        )
-
-        self._actualizacion_verificada = True
-
-        if self._conexion_disponible:
-            self._marcar_sistema_listo()
-            return
-
-        if not self._conexion_verificada:
-            self.var_estado.set(
-                "No se pudo verificar actualización. Verificando conexión..."
-            )
-
-    # ========================================================
-    # ACTUALIZACIÓN DISPONIBLE
-    # ========================================================
+        print(f"[LOGIN] No se pudo verificar actualización: {mensaje}")
+        # La caída del servidor de actualizaciones no impide iniciar sesión.
+        self._actualizacion_completa()
 
     def _actualizacion_disponible(self):
-
         if self._cerrando:
             return
-
-        version = (
-            self.version_remota
-            or "nueva"
-        )
-
-        # ====================================================
-        # DESARROLLO
-        # ====================================================
-
-        if not getattr(
-            sys,
-            "frozen",
-            False,
-        ):
-
-            messagebox.showinfo(
-                "Actualización disponible",
-                (
-                    f"Hay una nueva versión disponible: v{version}\n\n"
-                    "Estás ejecutando la aplicación en modo desarrollo.\n\n"
-                    "La actualización automática se ejecutará "
-                    "cuando la aplicación esté instalada como EXE."
-                ),
-                parent=self,
-            )
-
-            self._actualizacion_verificada = True
-
-            if self._conexion_disponible:
-                self._marcar_sistema_listo()
-            elif not self._conexion_verificada:
-                self.var_estado.set(
-                    "Modo desarrollo. Verificando conexión..."
-                )
-
+        if not es_exe():
+            self._actualizacion_completa()
             return
 
-        # ====================================================
-        # EXE
-        # ====================================================
+        version = self.version_remota or "nueva"
+        if not self.patch_url:
+            if self._actualizacion_obligatoria:
+                self._login_pendiente = False
+                self.var_estado.set("Actualización requerida sin archivo disponible.")
+                self._habilitar_login(False)
+                messagebox.showerror(
+                    "Actualización requerida",
+                    "No se publicó el archivo de actualización. Contacte al administrador.",
+                    parent=self,
+                )
+            else:
+                self._actualizacion_completa()
+            return
 
+        self._habilitar_login(False)
+        self._actualizacion_en_proceso = True
         texto = (
             "Hay una nueva versión disponible.\n\n"
             f"Versión instalada: v{APP_VERSION}\n"
-            f"Nueva versión: v{version}\n\n"
+            f"Nueva versión: v{version}\n"
         )
-
         if self.release_notes:
-
-            texto += (
-                "Cambios:\n"
-                f"{self.release_notes}\n\n"
-            )
-
+            notas = self.release_notes
+            if isinstance(notas, list):
+                notas = "\n".join(f"• {nota}" for nota in notas)
+            texto += f"\nCambios:\n{notas}\n"
         texto += (
-            "La actualización es obligatoria para continuar."
+            "\nLa actualización es obligatoria para continuar. ¿Actualizar ahora?"
+            if self._actualizacion_obligatoria
+            else "\n¿Desea actualizar ahora?"
         )
-
-        continuar = messagebox.askyesno(
-            "Actualización requerida",
-            texto,
-            parent=self,
-        )
-
+        continuar = messagebox.askyesno("Actualización disponible", texto, parent=self)
+        if self._cerrando:
+            return
         if not continuar:
-
-            self.var_estado.set(
-                "Actualización pendiente. No se puede iniciar sesión."
-            )
-
-            self._habilitar_login(False)
-
+            self._actualizacion_en_proceso = False
+            if self._actualizacion_obligatoria:
+                self._login_pendiente = False
+                self.var_estado.set("Actualización requerida. Vuelva a abrir el programa.")
+                self._habilitar_login(False)
+            else:
+                self._habilitar_login(True)
+                self._actualizacion_completa()
             return
 
-        if not self.patch_url:
-
-            messagebox.showerror(
-                "Actualización",
-                (
-                    "El servidor indicó que existe una actualización "
-                    "pero no proporcionó la URL del archivo."
-                ),
-                parent=self,
-            )
-
-            self.var_estado.set(
-                "Error de actualización."
-            )
-
-            return
-
-        self._actualizacion_en_proceso = True
-
-        self._habilitar_login(False)
-
+        self._login_pendiente = False
         self._mostrar_progreso()
-
         self._set_progreso(0)
-
-        self.var_estado.set(
-            f"Descargando versión v{version}..."
-        )
-
-        threading.Thread(
-            target=self._hilo_descargar_actualizacion,
-            daemon=True,
-        ).start()
+        self.var_estado.set(f"Descargando versión v{version}...")
+        threading.Thread(target=self._hilo_descargar_actualizacion, daemon=True).start()
 
     # ========================================================
     # DESCARGAR
@@ -939,7 +862,11 @@ class LoginWindow(tk.Tk):
             parent=self,
         )
 
-        self._habilitar_login(False)
+        if self._actualizacion_obligatoria:
+            self._habilitar_login(False)
+        else:
+            self._habilitar_login(True)
+            self._actualizacion_completa()
 
     # ========================================================
     # CONEXIÓN BD
@@ -954,11 +881,9 @@ class LoginWindow(tk.Tk):
             return
 
         self._conectando_bd = True
-
-        if self._actualizacion_verificada:
-            self.var_estado.set(
-                "Verificando conexión a la base de datos..."
-            )
+        self._conexion_verificada = False
+        if self._login_pendiente:
+            self.var_estado.set("Verificando conexión...")
 
         threading.Thread(
             target=self._hilo_verificar_bd,
@@ -1055,57 +980,31 @@ class LoginWindow(tk.Tk):
             return
 
         if conectado:
-
             if self._actualizacion_verificada:
                 self._marcar_sistema_listo()
-            else:
-                self.var_estado.set(
-                    "Conexión lista. Verificando actualizaciones..."
-                )
-
+            elif self._login_pendiente and not self._actualizacion_en_proceso:
+                self.var_estado.set("Comprobando versión...")
         else:
-
-            self.var_estado.set(
-                "Sin conexión a la base de datos."
-            )
-
-            self._habilitar_login(False)
-
-            detalle = ""
-
-            if error:
-                detalle = (
-                    f"\n\nDetalle:\n{error}"
-                )
-
-            messagebox.showerror(
-                "Conexión",
-                (
-                    "No se pudo conectar con la base de datos."
-                    f"{detalle}"
-                ),
-                parent=self,
-            )
+            self._login_pendiente = False
+            if not self._actualizacion_en_proceso and not self._actualizacion_obligatoria:
+                self.var_estado.set("Sin conexión. Pulse Iniciar sesión para reintentar.")
+                self._habilitar_login(True)
 
     # ========================================================
     # SISTEMA LISTO
     # ========================================================
 
     def _marcar_sistema_listo(self):
-
-        if self._cerrando:
+        if self._cerrando or self._actualizacion_en_proceso or self._autenticando:
             return
-
-        self.var_estado.set(
-            "Sistema listo. Inicie sesión."
-        )
-
-        self._habilitar_login(True)
-
-        try:
-            self.entry_usuario.focus_set()
-        except Exception:
-            pass
+        if not self._conexion_disponible or not self._actualizacion_verificada:
+            return
+        self.var_estado.set("Sistema listo. Inicie sesión.")
+        if self._login_pendiente:
+            self._login_pendiente = False
+            self._iniciar_login()
+        else:
+            self._habilitar_login(True)
 
     # ========================================================
     # LOGIN
@@ -1113,20 +1012,11 @@ class LoginWindow(tk.Tk):
 
     def _iniciar_login(self):
 
-        if self._cerrando:
+        if self._cerrando or self._actualizacion_en_proceso or self._autenticando:
             return
-
-        if self._actualizacion_en_proceso:
+        if self._login_pendiente:
             return
-
-        if not self._actualizacion_verificada:
-
-            messagebox.showwarning(
-                "FacturasVentas",
-                "Espere mientras se verifica el sistema.",
-                parent=self,
-            )
-
+        if self._actualizacion_obligatoria and not self._actualizacion_verificada:
             return
 
         usuario = self.var_usuario.get().strip()
@@ -1165,6 +1055,20 @@ class LoginWindow(tk.Tk):
 
             return
 
+        # Permite escribir desde el principio. Solo se espera si el usuario
+        # pulsa Iniciar sesión antes de que finalicen las comprobaciones.
+        if not self._conexion_disponible or not self._actualizacion_verificada:
+            self._login_pendiente = True
+            self._habilitar_login(False)
+            if not self._conexion_disponible:
+                self.var_estado.set("Verificando conexión...")
+                if not self._conectando_bd:
+                    self._verificar_conexion_bd()
+            else:
+                self.var_estado.set("Comprobando versión...")
+            return
+
+        self._autenticando = True
         # ====================================================
         # DESACTIVAR
         # ====================================================
@@ -1524,6 +1428,7 @@ class LoginWindow(tk.Tk):
         if self._cerrando:
             return
 
+        self._autenticando = False
         self.var_estado.set(
             "Error de autenticación."
         )
